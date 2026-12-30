@@ -1,7 +1,7 @@
 [project]
 name = "blind-compute"
 version = "0.1.0"
-description = "Local BFV-RNS integer addition with OpenFHE"
+description = "Local BFV-RNS integer arithmetic with OpenFHE"
 readme = "README.md"
 requires-python = "==3.12.*"
 dependencies = ["openfhe==1.6.2.0.24.4"]
