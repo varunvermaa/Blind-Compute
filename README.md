@@ -82,8 +82,5 @@ for the public API and boundary cases.
 
 ## Academic materials
 
-- `project/` contains the original NumPy implementation, command-line demo and
-  Flask app. They retain their original layout and separate dependencies.
-  The new engine imports none of this code.
 - `Reference/` contains research papers and experimental algorithms.
 - `Summary/` contains the original report, poster and presentation.
