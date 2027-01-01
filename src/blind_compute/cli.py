@@ -1,27 +1,19 @@
-import operator
-from time import perf_counter_ns
+import argparse
+import math
 
-from openfhe import CryptoContext, KeyPair
-
+from .client import DEFAULT_TIMEOUT, ClientSession, WorkerError
 from .crypto import (
     MAX_INTEGER,
     MIN_INTEGER,
     PLAINTEXT_MODULUS,
-    add,
-    create_context,
-    decrypt,
-    encrypt,
-    generate_keys,
-    multiply,
-    subtract,
     to_signed_modular,
     validate_integer,
 )
 
 OPERATIONS = {
-    "1": ("Addition", add, operator.add),
-    "2": ("Subtraction", subtract, operator.sub),
-    "3": ("Multiplication", multiply, operator.mul),
+    "1": ("Addition", "add"),
+    "2": ("Subtraction", "subtract"),
+    "3": ("Multiplication", "multiply"),
 }
 
 
@@ -58,41 +50,48 @@ def _show_result(name: str, ordinary: int, decrypted: int) -> None:
         print(f"Wraparound keeps the result in range modulo {PLAINTEXT_MODULUS}.\n")
 
 
-def _calculate(
-    context: CryptoContext, keys: KeyPair, choice: str, first: int, second: int
-) -> None:
-    name, evaluate, reference = OPERATIONS[choice]
-    start = perf_counter_ns()
-    left = encrypt(context, keys.publicKey, first)
-    right = encrypt(context, keys.publicKey, second)
-    encrypted = perf_counter_ns()
-    result = evaluate(context, left, right)
-    evaluated = perf_counter_ns()
-    decrypted = decrypt(context, keys.secretKey, result)
-    end = perf_counter_ns()
+def _calculate(session: ClientSession, mode: str, timeout: float, choice: str) -> None:
+    name, operation = OPERATIONS[choice]
+    first = _read_integer("First integer: ")
+    second = _read_integer("Second integer: ")
+    try:
+        result = session.calculate(operation, first, second, mode=mode, timeout=timeout)
+    except WorkerError as error:
+        print(f"Calculation failed. {error}.")
+        return
 
-    _show_result(name, reference(first, second), decrypted)
-    _timing("Encryption", encrypted - start)
-    _timing("Evaluation", evaluated - encrypted)
-    _timing("Decryption", end - evaluated)
-    _timing("Total", end - start)
+    _show_result(name, result.ordinary, result.decrypted)
+    _timing("Encryption", result.encryption_ns)
+    worker = result.worker
+    if worker:
+        _timing("Serialization", worker.serialization_ns)
+        _timing("Worker evaluation", result.evaluation_ns)
+        _timing("Worker overhead", worker.overhead_ns)
+        _timing("Deserialization", worker.deserialization_ns)
+    else:
+        _timing("Evaluation", result.evaluation_ns)
+    _timing("Decryption", result.decryption_ns)
+    _timing("Total", result.total_ns)
+    if worker:
+        print(f"\nWorker PID           {worker.pid}")
+        print(f"Input ciphertexts    {worker.left_bytes} + {worker.right_bytes} bytes")
+        print(f"Request              {worker.request_bytes} bytes")
+        print(f"Result ciphertext    {worker.result_bytes} bytes")
+        print(f"Response             {worker.response_bytes} bytes")
 
 
-def _session() -> None:
+def _session(mode: str, timeout: float) -> None:
     print("Blind Compute\nEncrypted Integer Calculator\n")
+    print(f"Execution mode       {'Separate process' if mode == 'worker' else 'Local'}")
     print("Scheme               BFV-RNS")
     print(f"Supported range      {MIN_INTEGER} to {MAX_INTEGER}")
-    start = perf_counter_ns()
-    context = create_context()
-    initialized = perf_counter_ns()
-    keys = generate_keys(context)
-    ready = perf_counter_ns()
-    _timing("Context setup", initialized - start)
-    _timing("Key generation", ready - initialized)
+    session = ClientSession()
+    _timing("Context setup", session.context_ns)
+    _timing("Key generation", session.key_ns)
 
     while True:
         print()
-        for number, (name, _, _) in OPERATIONS.items():
+        for number, (name, _) in OPERATIONS.items():
             print(f"[{number}] {name}")
         print("[0] Exit")
         choice = input("\nSelect operation: ").strip()
@@ -101,17 +100,26 @@ def _session() -> None:
         if choice not in OPERATIONS:
             print("Invalid selection. Choose 1, 2, 3 or 0.")
             continue
-        first = _read_integer("First integer: ")
-        second = _read_integer("Second integer: ")
-        _calculate(context, keys, choice, first, second)
+        _calculate(session, mode, timeout, choice)
 
 
-def main() -> None:
+def main(mode: str = "local", timeout: float = DEFAULT_TIMEOUT) -> None:
     try:
-        _session()
+        _session(mode, timeout)
     except (EOFError, KeyboardInterrupt):
         print()
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Encrypted integer calculator")
+    parser.add_argument("--mode", choices=("local", "worker"), default="local")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT,
+        help="Worker timeout in seconds",
+    )
+    args = parser.parse_args()
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout must be finite and positive")
+    main(args.mode, args.timeout)
